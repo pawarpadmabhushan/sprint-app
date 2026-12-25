@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="shim.js"></script>
+<title>Sprint Photo Finish</title>
+<meta name="claude:search" content="A two-phone running timer for 100m, 200m and 400m. One phone gives the start signal and the other watches the finish line with its camera, builds a photo-finish strip and keeps a results list. A sports stopwatch with photo finish.">
+<style>
+:root{--bg:#f4f5f2;--card:#fff;--ink:#17201b;--mute:#5d6a62;--acc:#c2410c;--ok:#15803d;--line:#d8ddd8}
+@media(prefers-color-scheme:dark){:root{--bg:#101512;--card:#19211c;--ink:#eef3ef;--mute:#9aa89f;--acc:#fb7a3c;--ok:#4ade80;--line:#2d3a32}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:600px;margin:auto;padding:14px}
+h1{font-size:20px;margin:4px 0 12px}h2{font-size:15px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:11px 14px;box-sizing:border-box}
+button{cursor:pointer;font-weight:600}button:disabled{opacity:.4}
+.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.big{width:100%;padding:22px;font-size:22px;margin-top:8px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.row>*{flex:1;min-width:0}
+.sel{outline:3px solid var(--acc)}
+.clock{font:700 56px/1.1 ui-monospace,monospace;text-align:center;font-variant-numeric:tabular-nums}
+.mute{color:var(--mute);font-size:14px}.ok{color:var(--ok)}
+.cam{position:relative}video{width:100%;display:block;border-radius:10px;background:#000;min-height:120px}
+.cam i{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#ff2d2d}
+.scroll{overflow-x:auto;margin-top:8px;border:1px solid var(--line);border-radius:8px}
+#strip{display:block;height:260px;cursor:crosshair}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:7px 3px;border-top:1px solid var(--line)}
+td button{padding:4px 9px}[hidden]{display:none!important}
+</style></head><body><main>
+<h1>🏁 Sprint Photo Finish</h1>
+<div class="card"><div id="link" class="mute">Connecting…</div></div>
+
+<div id="home" class="card">
+<h2>What is this phone?</h2>
+<button class="pri big" data-role="start">🔫 START phone</button>
+<div class="row"><input id="code" inputmode="numeric" maxlength="4" placeholder="Code from START phone"></div>
+<button class="pri big" data-role="finish">📷 FINISH phone</button>
+<p class="mute">No internet needed. Turn on the hotspot on one phone and connect the other phone to it.</p>
+</div>
+
+<div id="start" hidden>
+<div class="card">
+<div class="mute">Enter this code on the FINISH phone</div><div class="clock" id="mycode"></div>
+<div class="row" id="dist"><button data-d="100" class="sel">100 m</button><button data-d="200">200 m</button><button data-d="400">400 m</button></div>
+<div class="row"><input id="names" placeholder="Runner names, comma separated" maxlength="200"></div>
+<div class="clock" id="sclock">0.00</div>
+<div class="mute" id="smsg">Turn volume to maximum.</div>
+<button class="pri big" id="go">On your marks</button>
+<div class="row"><button id="reset">False start / Reset</button></div>
+</div></div>
+
+<div id="finish" hidden>
+<div class="card">
+<div class="cam"><video id="video" playsinline muted></video><i></i></div>
+<button class="pri big" id="camBtn">Turn camera on</button>
+<p class="mute" id="cmsg">Fix the phone on a tripod, side-on to the track, with the red line exactly on the finish line. Do not move it during the race.</p>
+<div class="clock" id="fclock">0.00</div>
+<div class="mute" id="fmsg">Waiting for the start…</div>
+<div class="row"><button id="mark" disabled>Mark finish by hand</button><button id="end" disabled>End race</button></div>
+</div>
+<div class="card" id="photo" hidden>
+<h2>Photo finish</h2>
+<div class="mute">Pick a runner below, then tap the picture where their <b>chest</b> first reaches the line.</div>
+<div class="scroll" id="scroll"><canvas id="strip"></canvas></div>
+<div class="row"><button id="prev">◀ 1 frame</button><button id="next">1 frame ▶</button></div>
+<table id="marks"></table>
+<div class="row"><button id="add">+ Runner</button><button id="png">Save photo</button></div>
+<button class="pri big" id="save">Save results</button>
+</div></div>
+
+<div class="card"><h2>Results</h2><div id="best" class="mute"></div><table id="results"><tr><td class="mute">No results yet.</td></tr></table></div>
+<button id="back" hidden>Change phone role</button>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const now=()=>performance.timeOrigin+performance.now();
+const fmt=ms=>{if(!(ms>=0))return'0.00';const c=Math.round(ms/10),m=Math.floor(c/6000),s=((c%6000)/100).toFixed(2);return m?m+':'+s.padStart(5,'0'):s};
+const MIN={100:8000,200:17000,400:38000};
+let code='',unsub=null,role=null,db=null,room=null,race=null,samples=[],peerRole={},finishCam=false;
+
+/* ---------- roles ---------- */
+function watch(){unsub&&unsub();unsub=null;race=null;raceId=null;if(db&&role&&code)unsub=db.doc('race/'+code).onSnapshot(s=>{if(s.exists)onRace(s.data())},()=>{})}
+function setRole(r){
+ if(r==='start'&&!/^\d{4}$/.test(code))code=String(1000+Math.floor(Math.random()*9000));
+ if(r==='finish'&&!/^\d{4}$/.test(code)){$('code').focus();$('link').textContent='Enter the 4-digit code shown on the START phone.';return}
+ role=r;samples=[];$('mycode').textContent=code;$('home').hidden=!!r;$('start').hidden=r!=='start';$('finish').hidden=r!=='finish';$('back').hidden=!r;
+ try{history.replaceState(null,'',r?'#'+r+'-'+code:'#home')}catch(e){}
+ watch();announce();status();wake()}
+document.querySelectorAll('[data-role]').forEach(b=>b.onclick=()=>{if(b.dataset.role==='finish')code=$('code').value.trim();else code='';setRole(b.dataset.role)});
+$('back').onclick=()=>{clearTimeout(timer);stopCam();setRole(null)};
+async function wake(){try{if(role)await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake();else samples=[]});
+
+/* ---------- link and clock sync ---------- */
+const announce=()=>room&&room.presence({role,code,cam:finishCam}).catch(()=>{});
+function best(){const t=now();samples=samples.filter(s=>t-s.at<60000);return samples.reduce((a,b)=>!a||b.rtt<a.rtt?b:a,null)}
+function status(){const el=$('link');if(!db||!room){el.textContent='Phone link not available. Restart the app.';return}
+ const vals=Object.values(peerRole),other=role==='start'?'finish':'start';
+ if(!role){el.textContent='Ready. Choose a role for this phone.';return}
+ const p=vals.find(v=>v.role===other&&v.code===code);
+ if(!p){el.textContent='Waiting for the '+other.toUpperCase()+' phone…';return}
+ if(role==='start'){el.textContent='Finish phone connected'+(p.cam?', camera on ✓':', camera OFF');return}
+ const s=best();el.textContent=s?'Start phone connected ✓ Clock sync within ±'+Math.ceil(s.rtt/2)+' ms':'Syncing clocks…'}
+setInterval(()=>{if(role==='finish'&&room)room.emit('ping',{t0:now(),code}).catch(()=>{});status()},700);
+
+(async()=>{
+ if(!window.claude){status();return}
+ [db,room]=await Promise.all([claude.use('db'),claude.use('room')]);status();
+ if(room){
+  room.onPeers(c=>{peerRole={};for(const p of c.peers)if(!p.sameTab)peerRole[p.peer]=p.presence;status()});
+  room.on('ping',m=>{if(role==='start'&&!m.sameTab&&m.data.code===code)room.emit('pong',{t0:m.data.t0,ts:now(),to:m.peer}).catch(()=>{})});
+  const mine=new Set();
+  room.on('pong',m=>{if(role!=='finish'||m.sameTab)return;const t1=now(),{t0,ts}=m.data||{};
+   const rtt=t1-t0;if(!(rtt>=0&&rtt<3000))return;
+   /* replies meant for another finish phone give an impossible or slow round trip and lose to the best sample */
+   const me=room.peers().find(p=>p.sameTab);if(me&&m.data.to!==me.peer)return;
+   samples.push({rtt,off:ts-(t0+t1)/2,at:t1})});
+  announce();
+ }
+ if(db){
+  watch();
+  db.collection('results').orderBy('at','desc').limit(100).onSnapshot(showResults,()=>{$('best').textContent='Could not load results.'});
+ }
+})();
+
+let queue=Promise.resolve();
+function writeRace(r){race=r;queue=queue.then(()=>db&&db.doc('race/'+code).set(r)).catch(()=>{$('smsg').textContent=$('fmsg').textContent='Could not reach the other phone. Check the hotspot and reset.'})}
+
+/* ---------- start phone ---------- */
+let dist=100,audio,timer,beep;
+document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{dist=+b.dataset.d;document.querySelectorAll('[data-d]').forEach(x=>x.classList.toggle('sel',x===b))});
+function tone(at,freq,len){const o=audio.createOscillator(),g=audio.createGain();o.type='square';o.frequency.value=freq;g.gain.value=1;o.connect(g).connect(audio.destination);o.start(at);o.stop(at+len);return o}
+$('go').onclick=()=>{
+ audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
+ const id=String(Date.now()),names=$('names').value;
+ $('go').disabled=true;$('smsg').textContent='On your marks…';tone(audio.currentTime+.05,500,.15);
+ writeRace({id,dist,names,phase:'set'});
+ timer=setTimeout(()=>{$('smsg').textContent='Set…';tone(audio.currentTime+.02,700,.15);
+  timer=setTimeout(()=>{const lead=.08;beep=tone(audio.currentTime+lead,1200,.5);
+   const startMs=now()+(lead+(audio.outputLatency||audio.baseLatency||0))*1000;
+   writeRace({id,dist,names,phase:'running',startMs});$('smsg').textContent='GO!'},1500+Math.random()*1200)},3500)};
+$('reset').onclick=()=>{clearTimeout(timer);try{beep&&beep.stop()}catch(e){}writeRace({id:String(Date.now()),dist,names:'',phase:'idle'});$('go').disabled=false;$('smsg').textContent='Reset. Ready for the next race.'};
+
+/* ---------- race state ---------- */
+let raceOff=null,raceId=null,marks=[],sel=0,cols=[],recording=false,bg=null,busy=false,quiet=0;
+function onRace(r){if(r.phase==='running'&&now()-r.startMs>600000)r={...r,phase:'idle'};race=r;
+ if(role==='start'){$('go').disabled=r.phase==='set'||r.phase==='running';if(r.phase==='done')$('smsg').textContent='Race finished. See results below.'}
+ if(r.id!==raceId){raceId=r.id;raceOff=null;marks=[];sel=0;cols=[];recording=true;busy=false;quiet=0;$('photo').hidden=true;$('save').disabled=false;$('save').textContent='Save results'}
+ const run=r.phase==='running';$('mark').disabled=$('end').disabled=!run||!recording;
+ $('fmsg').textContent=run?'Running '+r.dist+' m…':r.phase==='set'?'Get ready…':r.phase==='done'?'Race finished.':'Waiting for the start…';}
+const offset=()=>{const s=best();return s?s.off:null};
+const elapsedAt=t=>t+raceOff-race.startMs;
+function tick(){if(race&&race.phase==='running'){
+  if(role==='start')$('sclock').textContent=fmt(now()-race.startMs);
+  else{const o=offset();if(o!==null){if(!marks.length)raceOff=o;$('fclock').textContent=fmt(now()+o-race.startMs)}else $('fmsg').textContent='Waiting for clock sync…'}
+ }else if(race&&race.phase!=='done'){$('sclock').textContent=$('fclock').textContent='0.00'}
+ requestAnimationFrame(tick)}tick();
+
+/* ---------- camera and line scan ---------- */
+const H=320,MAXC=15000,video=$('video'),grab=document.createElement('canvas');grab.width=1;grab.height=H;
+const gx=grab.getContext('2d',{willReadFrequently:true});let stream=null;
+function stopCam(){stream&&stream.getTracks().forEach(t=>t.stop());stream=null;finishCam=false;video.srcObject=null;$('camBtn').hidden=false;announce()}
+$('camBtn').onclick=async()=>{try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',frameRate:{ideal:60},width:{ideal:1280},height:{ideal:720}}});
+  video.srcObject=stream;await video.play();finishCam=true;$('camBtn').hidden=true;announce();wake();loop();
+  const f=stream.getVideoTracks()[0].getSettings().frameRate;$('cmsg').textContent='Camera on'+(f?' at '+Math.round(f)+' frames per second':'')+'. Keep the phone perfectly still.';
+ }catch(e){$('cmsg').textContent='Camera not available. Allow camera permission in phone Settings.'}};
+function loop(){const s=stream;const f=(n,meta)=>{if(s!==stream)return;frame(meta);video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f)};
+ video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f)}
+let lastT=-1;
+function frame(meta){
+ if(!video.videoWidth)return;
+ if(!meta){if(video.currentTime===lastT)return;lastT=video.currentTime}
+ const t=meta&&meta.captureTime?performance.timeOrigin+meta.captureTime:now();
+ gx.drawImage(video,video.videoWidth/2-1,0,2,video.videoHeight,0,0,1,H);
+ const d=gx.getImageData(0,0,1,H).data;
+ if(!bg||bg.length!==H*3){bg=new Float32Array(H*3);for(let i=0;i<H;i++)for(let k=0;k<3;k++)bg[i*3+k]=d[i*4+k]}
+ let n=0;for(let i=0;i<H;i++){let diff=0;for(let k=0;k<3;k++)diff+=Math.abs(d[i*4+k]-bg[i*3+k]);if(diff>90)n++}
+ const hit=n>H*.12;
+ for(let i=0;i<H;i++)for(let k=0;k<3;k++)bg[i*3+k]+=(d[i*4+k]-bg[i*3+k])*(hit?.002:.05);
+ if(!race||race.phase!=='running'||!recording||raceOff===null)return;
+ cols.push({t,d});if(cols.length>MAXC)cols.shift();
+ if(elapsedAt(t)<MIN[race.dist])return;
+ if(hit){if(!busy){busy=true;addMark(t)}quiet=0}else if(busy&&++quiet>4)busy=false;
+}
+function addMark(t){const names=(race.names||'').split(',').map(s=>s.trim()).filter(Boolean);
+ marks.push({t,name:names[marks.length]||'Runner '+(marks.length+1)});sel=marks.length-1;
+ $('photo').hidden=false;list();setTimeout(draw,700);draw()}
+$('mark').onclick=()=>{if(race&&raceOff!==null)addMark(now())};
+$('end').onclick=()=>{recording=false;$('end').disabled=$('mark').disabled=true;$('photo').hidden=false;writeRace({...race,phase:'done'});list();draw()};
+
+/* ---------- photo strip ---------- */
+let from=0,shown=0;const W=3;
+const idx=t=>{let a=0,b=cols.length-1;while(a<b){const m=(a+b)>>1;cols[m].t<t?a=m+1:b=m}return a};
+function draw(scroll=true){const c=$('strip');if(!cols.length){c.width=300;c.height=H;return}
+ const i=marks[sel]?idx(marks[sel].t):cols.length-1;
+ if(scroll||i<from||i>=from+shown){from=Math.max(0,i-120);}
+ shown=Math.min(cols.length-from,300);c.width=shown*W;c.height=H;c.style.width=(shown*W*260/H)+'px';
+ const x=c.getContext('2d'),img=x.createImageData(shown*W,H);
+ for(let n=0;n<shown;n++){const d=cols[from+n].d;for(let y=0;y<H;y++)for(let k=0;k<W;k++)img.data.set(d.subarray(y*4,y*4+4),(y*shown*W+n*W+k)*4)}
+ x.putImageData(img,0,0);
+ marks.forEach((m,j)=>{const n=idx(m.t)-from;if(n<0||n>=shown)return;x.fillStyle=j===sel?'#ff2d2d':'#ffd60a';x.fillRect(n*W,0,2,H);x.font='bold 15px sans-serif';x.fillText(fmt(elapsedAt(m.t)),n*W+5,18+(j%5)*18)});
+ if(scroll)$('scroll').scrollLeft=(i-from)*W*260/H-$('scroll').clientWidth/2}
+$('strip').onclick=e=>{if(!marks[sel]||!cols.length)return;const r=e.target.getBoundingClientRect(),n=Math.floor((e.clientX-r.left)/r.width*shown);const col=cols[from+Math.max(0,Math.min(shown-1,n))];marks[sel].t=col.t;list();draw(false)};
+function step(k){if(!marks[sel]||!cols.length)return;const i=Math.max(0,Math.min(cols.length-1,idx(marks[sel].t)+k));marks[sel].t=cols[i].t;list();draw(false)}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('add').onclick=()=>{if(race&&raceOff!==null)addMark(marks[sel]?marks[sel].t:cols.length?cols[cols.length-1].t:now())};
+const el=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e};
+function list(){const tb=$('marks');tb.textContent='';marks.forEach((m,j)=>{const tr=el('tr'),a=el('td'),b=el('td'),c=el('td',fmt(elapsedAt(m.t))),d=el('td'),pick=el('button',j===sel?'●':'○'),inp=el('input'),del=el('button','✕');
+ pick.onclick=()=>{sel=j;list();draw()};inp.value=m.name;inp.style.width='100%';inp.oninput=()=>m.name=inp.value;del.setAttribute('aria-label','Remove');del.onclick=()=>{marks.splice(j,1);sel=0;list();draw()};
+ a.append(pick);b.append(inp);d.append(del);c.style.fontWeight='bold';tr.append(a,b,c,d);tb.append(tr)});if(!recording&&marks.length)$('fclock').textContent=fmt(Math.min(...marks.map(m=>elapsedAt(m.t))))}
+$('png').onclick=async()=>{const dl=window.claude&&await claude.use('downloads');if(!dl){$('fmsg').textContent='Saving files is not available here. Take a screenshot.';return}
+ $('strip').toBlob(async b=>{try{await dl.save({filename:'photo-finish.png',data:b})}catch(e){$('fmsg').textContent='Photo not saved.'}})};
+$('save').onclick=async()=>{if(!db||!marks.length)return;$('save').disabled=true;recording=false;
+ const sorted=[...marks].sort((a,b)=>a.t-b.t);
+ try{for(let j=0;j<sorted.length;j++){const m=sorted[j];await db.doc('results/'+race.id+'-'+j).set({name:m.name.slice(0,40),dist:race.dist,ms:Math.round(elapsedAt(m.t)),place:j+1,at:Date.now()})}
+  $('save').textContent='Saved ✓';writeRace({...race,phase:'done'})}catch(e){$('save').disabled=false;$('save').textContent='Save failed, tap to retry'}};
+
+/* ---------- results ---------- */
+function showResults(q){const tb=$('results');tb.textContent='';const pb={};
+ q.docs.forEach(s=>{const r=s.data();if(!pb[r.dist]||r.ms<pb[r.dist].ms)pb[r.dist]=r;
+  const tr=el('tr'),d=el('td'),x=el('button','✕');x.setAttribute('aria-label','Delete');let armed=false;
+  x.onclick=()=>{if(!armed){armed=true;x.textContent='Delete?';return}db.doc('results/'+s.id).delete().catch(()=>{})};d.append(x);
+  tr.append(el('td',r.dist+' m'),el('td',r.name),el('td',fmt(r.ms)),el('td',new Date(r.at).toLocaleDateString()),d);tb.append(tr)});
+ if(q.empty)tb.append(el('tr','No results yet.'));
+ $('best').textContent=Object.keys(pb).map(k=>'Best '+k+' m: '+fmt(pb[k].ms)+' ('+pb[k].name+')').join(' · ')}
+
+const h=location.hash.slice(1).split('-');if(h[0]==='start'||h[0]==='finish'){code=h[1]||'';setRole(h[0])}
+</script></body></html>
