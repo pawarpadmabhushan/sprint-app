@@ -52,7 +52,7 @@ td button{padding:4px 9px}[hidden]{display:none!important}
 <div class="card">
 <div class="cam"><video id="video" playsinline muted></video><i></i></div>
 <button class="pri big" id="camBtn">Turn camera on</button>
-<p class="mute" id="cmsg">Fix the phone on a tripod, side-on to the track, with the red line exactly on the finish line. Do not move it during the race.</p>
+<p class="mute" id="cmsg">Fix the phone on a tripod, side-on to the track, with the red line exactly on the finish line. The timer stops automatically when a runner crosses the line.</p>
 <div class="clock" id="fclock">0.00</div>
 <div class="mute" id="fmsg">Waiting for the start…</div>
 <div class="row"><button id="mark" disabled>Mark finish by hand</button><button id="end" disabled>End race</button></div>
@@ -180,11 +180,20 @@ function frame(meta){
  if(!race||race.phase!=='running'||!recording||raceOff===null)return;
  cols.push({t,d});if(cols.length>MAXC)cols.shift();
  if(elapsedAt(t)<MIN[race.dist])return;
- if(hit){if(!busy){busy=true;addMark(t)}quiet=0}else if(busy&&++quiet>4)busy=false;
+ if(hit){if(!busy){busy=true;autoFinish(t)}quiet=0}else if(busy&&++quiet>4)busy=false;
 }
 function addMark(t){const names=(race.names||'').split(',').map(s=>s.trim()).filter(Boolean);
- marks.push({t,name:names[marks.length]||'Runner '+(marks.length+1)});sel=marks.length-1;
+ marks.push({t,name:names[marks.length]||'Runner'});sel=marks.length-1;
  $('photo').hidden=false;list();setTimeout(draw,700);draw()}
+// Single-runner automatic finish: capture the first detected crossing and end the race.
+function autoFinish(t){
+ if(!race||race.phase!=='running'||!recording||marks.length>0)return;
+ recording=false;addMark(t);
+ $('mark').disabled=$('end').disabled=true;
+ $('fmsg').textContent='Finish detected! Timer stopped automatically. Review the photo-finish frame, then Save results.';
+ $('fclock').textContent=fmt(elapsedAt(t));
+ writeRace({...race,phase:'done',finishMs:Math.round(elapsedAt(t))});
+}
 $('mark').onclick=()=>{if(race&&raceOff!==null)addMark(now())};
 $('end').onclick=()=>{recording=false;$('end').disabled=$('mark').disabled=true;$('photo').hidden=false;writeRace({...race,phase:'done'});list();draw()};
 
