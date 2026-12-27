@@ -20,13 +20,13 @@ button{cursor:pointer;font-weight:600}button:disabled{opacity:.4}
 .clock{font:700 56px/1.1 ui-monospace,monospace;text-align:center;font-variant-numeric:tabular-nums}
 .mute{color:var(--mute);font-size:14px}.ok{color:var(--ok)}
 .cam{position:relative}video{width:100%;display:block;border-radius:10px;background:#000;min-height:120px}
-.cam i{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#ff2d2d}
+.cam i.hit{background:#22ff55;width:4px}.flash{background:var(--ok)!important;color:#fff}.cam i{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#ff2d2d}
 .scroll{overflow-x:auto;margin-top:8px;border:1px solid var(--line);border-radius:8px}
 #strip{display:block;height:260px;cursor:crosshair}
 table{width:100%;border-collapse:collapse;font-size:14px}td{padding:7px 3px;border-top:1px solid var(--line)}
 td button{padding:4px 9px}[hidden]{display:none!important}
 </style></head><body><main>
-<h1>🏁 Sprint Photo Finish</h1>
+<h1>🏁 Sprint Finish Fast</h1>
 <div class="card"><div id="link" class="mute">Connecting…</div></div>
 
 <div id="home" class="card">
@@ -42,22 +42,26 @@ td button{padding:4px 9px}[hidden]{display:none!important}
 <div class="mute">Enter this code on the FINISH phone</div><div class="clock" id="mycode"></div>
 <div class="row" id="dist"><button data-d="100" class="sel">100 m</button><button data-d="200">200 m</button><button data-d="400">400 m</button></div>
 <div class="row"><input id="names" placeholder="Runner names, comma separated" maxlength="200"></div>
-<div class="cam"><video id="startVideo" playsinline muted></video><i></i></div>
-<button id="startCamBtn" class="big">Turn START camera on</button>
-<p class="mute" id="startCamMsg">Place this phone on a tripod at the start line. Align the red vertical line with the start line. Keep the phone still.</p>
+<div class="row"><select id="smode" aria-label="How the race starts"><option value="beep">Start by beep</option><option value="cam">Start by camera line</option></select></div>
+<div id="startcam"></div>
 <div class="clock" id="sclock">0.00</div>
-<div class="mute" id="smsg">Turn camera on, then arm the start line.</div>
-<button class="pri big" id="go">Arm start line</button>
+<div class="mute" id="smsg">Turn volume to maximum.</div>
+<button class="pri big" id="go">On your marks</button>
 <div class="row"><button id="reset">False start / Reset</button></div>
 </div></div>
 
 <div id="finish" hidden>
 <div class="card">
+<div id="camslot"><div id="camwrap">
 <div class="cam"><video id="video" playsinline muted></video><i></i></div>
 <button class="pri big" id="camBtn">Turn camera on</button>
 <p class="mute" id="cmsg">Fix the phone on a tripod, side-on to the track, with the red line exactly on the finish line. Do not move it during the race.</p>
+<div id="meter" class="mute">Camera meter: off</div>
+<label class="mute">Detection <select id="sens"><option value="0.05">High (far runner)</option><option value="0.08" selected>Normal</option><option value="0.15">Low (wind, shadows)</option></select></label><br>
+</div></div>
 <div class="clock" id="fclock">0.00</div>
 <div class="mute" id="fmsg">Waiting for the start…</div>
+<label class="mute"><input type="checkbox" id="test"> Test mode: detect after 2 seconds</label>
 <div class="row"><button id="mark" disabled>Mark finish by hand</button><button id="end" disabled>End race</button></div>
 </div>
 <div class="card" id="photo" hidden>
@@ -77,7 +81,7 @@ td button{padding:4px 9px}[hidden]{display:none!important}
 const $=id=>document.getElementById(id);
 const now=()=>performance.timeOrigin+performance.now();
 const fmt=ms=>{if(!(ms>=0))return'0.00';const c=Math.round(ms/10),m=Math.floor(c/6000),s=((c%6000)/100).toFixed(2);return m?m+':'+s.padStart(5,'0'):s};
-const MIN={100:8000,200:17000,400:38000};
+const MIN={100:5000,200:17000,400:38000};
 let code='',unsub=null,role=null,db=null,room=null,race=null,samples=[],peerRole={},finishCam=false;
 
 /* ---------- roles ---------- */
@@ -85,11 +89,11 @@ function watch(){unsub&&unsub();unsub=null;race=null;raceId=null;if(db&&role&&co
 function setRole(r){
  if(r==='start'&&!/^\d{4}$/.test(code))code=String(1000+Math.floor(Math.random()*9000));
  if(r==='finish'&&!/^\d{4}$/.test(code)){$('code').focus();$('link').textContent='Enter the 4-digit code shown on the START phone.';return}
- role=r;samples=[];$('mycode').textContent=code;$('home').hidden=!!r;$('start').hidden=r!=='start';$('finish').hidden=r!=='finish';$('back').hidden=!r;
+ role=r;samples=[];placeCam();$('mycode').textContent=code;$('home').hidden=!!r;$('start').hidden=r!=='start';$('finish').hidden=r!=='finish';$('back').hidden=!r;
  try{history.replaceState(null,'',r?'#'+r+'-'+code:'#home')}catch(e){}
  watch();announce();status();wake()}
 document.querySelectorAll('[data-role]').forEach(b=>b.onclick=()=>{if(b.dataset.role==='finish')code=$('code').value.trim();else code='';setRole(b.dataset.role)});
-$('back').onclick=()=>{clearTimeout(timer);stopCam();stopStartCam();setRole(null)};
+$('back').onclick=()=>{disarm();clearTimeout(timer);stopCam();setRole(null)};
 async function wake(){try{if(role)await navigator.wakeLock.request('screen')}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake();else samples=[]});
 
@@ -129,40 +133,46 @@ let queue=Promise.resolve();
 function writeRace(r){race=r;queue=queue.then(()=>db&&db.doc('race/'+code).set(r)).catch(()=>{$('smsg').textContent=$('fmsg').textContent='Could not reach the other phone. Check the hotspot and reset.'})}
 
 /* ---------- start phone ---------- */
-let dist=100,audio,timer,beep,startStream=null,startCamOn=false,startArmed=false,startBg=null,startLastT=-1;const startGrab=document.createElement('canvas');startGrab.width=1;startGrab.height=120;const startGX=startGrab.getContext('2d',{willReadFrequently:true});
+let dist=100,audio,timer,beep;
 document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{dist=+b.dataset.d;document.querySelectorAll('[data-d]').forEach(x=>x.classList.toggle('sel',x===b))});
 function tone(at,freq,len){const o=audio.createOscillator(),g=audio.createGain();o.type='square';o.frequency.value=freq;g.gain.value=1;o.connect(g).connect(audio.destination);o.start(at);o.stop(at+len);return o}
-$('startCamBtn').onclick=async()=>{try{
- startStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',frameRate:{ideal:60},width:{ideal:1280},height:{ideal:720}}});
- $('startVideo').srcObject=startStream;await $('startVideo').play();startCamOn=true;startBg=null;startLastT=-1;$('startCamBtn').hidden=true;$('startCamMsg').textContent='START camera is on. Keep the phone still and ensure runners cross the red line sideways.';startCameraLoop();wake();
- }catch(e){$('startCamMsg').textContent='Camera unavailable. Allow camera permission in phone Settings.'}};
-function stopStartCam(){if(startStream)startStream.getTracks().forEach(t=>t.stop());startStream=null;startCamOn=false;startArmed=false;$('startVideo').srcObject=null;$('startCamBtn').hidden=false}
-function startCameraLoop(){const v=$('startVideo'),st=startStream;const cb=(n,meta)=>{if(st!==startStream)return;scanStartFrame(meta);v.requestVideoFrameCallback?v.requestVideoFrameCallback(cb):requestAnimationFrame(cb)};v.requestVideoFrameCallback?v.requestVideoFrameCallback(cb):requestAnimationFrame(cb)}
-function scanStartFrame(meta){const v=$('startVideo');if(!v.videoWidth)return;if(!meta){if(v.currentTime===startLastT)return;startLastT=v.currentTime}
- const t=meta&&meta.captureTime?performance.timeOrigin+meta.captureTime:now();
- // Scan a one-pixel-wide vertical slice at the centre of the preview.
- startGX.drawImage(v,v.videoWidth/2-1,0,2,v.videoHeight,0,0,1,120);const d=startGX.getImageData(0,0,1,120).data;
- if(!startBg){startBg=new Float32Array(360);for(let i=0;i<120;i++)for(let k=0;k<3;k++)startBg[i*3+k]=d[i*4+k];return}
- let changed=0;for(let i=0;i<120;i++){let diff=0;for(let k=0;k<3;k++)diff+=Math.abs(d[i*4+k]-startBg[i*3+k]);if(diff>90)changed++}
- const hit=changed>14;for(let i=0;i<120;i++)for(let k=0;k<3;k++)startBg[i*3+k]+=(d[i*4+k]-startBg[i*3+k])*(hit?.002:.05);
- if(startArmed&&hit&&race&&race.phase==='set'){startArmed=false;audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();tone(audio.currentTime+.01,1200,.35);writeRace({...race,phase:'running',startMs:t});$('smsg').textContent='START detected! Timer running.';$('go').disabled=true;}}
-$('go').onclick=()=>{if(!startCamOn){$('smsg').textContent='First turn on the START camera.';return}
- audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();const id=String(Date.now()),names=$('names').value;$('go').disabled=true;$('smsg').textContent='Ready. Waiting for runner to cross the START line…';writeRace({id,dist,names,phase:'set'});startArmed=true;};
-$('reset').onclick=()=>{clearTimeout(timer);startArmed=false;writeRace({id:String(Date.now()),dist,names:'',phase:'idle'});$('go').disabled=false;$('smsg').textContent='Reset. Ready for the next race.'};
+$('go').onclick=()=>{
+ audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
+ const id=String(Date.now()),names=$('names').value;
+ if($('smode').value==='cam'){if(!stream){$('smsg').textContent='Turn the camera on first.';return}
+  $('go').disabled=true;armed={id,dist,names};clear=0;bg=null;$('smsg').textContent='Keep the start line clear…';writeRace({id,dist,names,phase:'set'});return}
+ $('go').disabled=true;$('smsg').textContent='On your marks…';tone(audio.currentTime+.05,500,.15);
+ writeRace({id,dist,names,phase:'set'});
+ timer=setTimeout(()=>{$('smsg').textContent='Set…';tone(audio.currentTime+.02,700,.15);
+  timer=setTimeout(()=>{const lead=.08;beep=tone(audio.currentTime+lead,1200,.5);
+   const startMs=now()+(lead+(audio.outputLatency||audio.baseLatency||0))*1000;
+   writeRace({id,dist,names,phase:'running',startMs});$('smsg').textContent='GO!'},1500+Math.random()*1200)},3500)};
+$('reset').onclick=()=>{disarm();clearTimeout(timer);try{beep&&beep.stop()}catch(e){}writeRace({id:String(Date.now()),dist,names:'',phase:'idle'});$('go').disabled=false;$('smsg').textContent='Reset. Ready for the next race.'};
+
+/* ---------- camera start ---------- */
+let armed=null,clear=0;
+function placeCam(){const cw=$('camwrap'),start=role==='start';(start?$('startcam'):$('camslot')).append(cw);
+ cw.hidden=start&&$('smode').value!=='cam';
+ if(!stream)$('cmsg').textContent='Fix the phone on a tripod, side-on to the track, with the red line exactly on the '+(start?'start':'finish')+' line. Do not move it during the race.'}
+function disarm(){armed=null;clear=0}
+$('smode').onchange=()=>{disarm();if($('smode').value!=='cam')stopCam();placeCam();$('go').textContent=$('smode').value==='cam'?'Arm start line':'On your marks';$('smsg').textContent=$('smode').value==='cam'?'1) Camera on 2) Press Arm start line 3) Wait for READY 4) Run':'Turn volume to maximum.'};
+function startFrame(t,hit){if(!armed)return;
+ if(clear<15){clear=hit?0:clear+1;if(clear===15)$('smsg').textContent='READY. Time starts when the runner crosses the line.';return}
+ if(!hit)return;const r=armed;disarm();tone(audio.currentTime,1200,.2);writeRace({...r,phase:'running',startMs:t});$('smsg').textContent='GO!'}
 
 /* ---------- race state ---------- */
-let raceOff=null,raceId=null,marks=[],sel=0,cols=[],recording=false,bg=null,busy=false,quiet=0,finishDetected=false;
+let raceOff=null,raceId=null,marks=[],sel=0,cols=[],recording=false,bg=null,busy=false,quiet=0;
 function onRace(r){if(r.phase==='running'&&now()-r.startMs>600000)r={...r,phase:'idle'};race=r;
- if(role==='start'){$('go').disabled=r.phase==='set'||r.phase==='running'||r.phase==='done';if(r.phase==='done')$('smsg').textContent='Race finished. See results below.';if(r.phase==='running')$('smsg').textContent='Runner crossed START. Timer running.'}
- if(r.id!==raceId){raceId=r.id;raceOff=null;marks=[];sel=0;cols=[];recording=r.phase!=='done';busy=false;quiet=0;finishDetected=false;startArmed=(role==='start'&&r.phase==='set');$('photo').hidden=true;$('save').disabled=false;$('save').textContent='Save results'}
+ if(role==='start'){$('go').disabled=r.phase==='set'||r.phase==='running';if(r.phase==='done')$('smsg').textContent='Race finished. See results below.'}
+ if(r.id!==raceId){$('fclock').classList.remove('flash');raceId=r.id;raceOff=null;marks=[];sel=0;cols=[];bg=null;recording=true;busy=false;quiet=0;$('photo').hidden=true;$('save').disabled=false;$('save').textContent='Save results'}
  const run=r.phase==='running';$('mark').disabled=$('end').disabled=!run||!recording;
  $('fmsg').textContent=run?'Running '+r.dist+' m…':r.phase==='set'?'Get ready…':r.phase==='done'?'Race finished.':'Waiting for the start…';}
 const offset=()=>{const s=best();return s?s.off:null};
 const elapsedAt=t=>t+raceOff-race.startMs;
 function tick(){if(race&&race.phase==='running'){
-  if(role==='start'&&race.startMs)$('sclock').textContent=fmt(now()-race.startMs);
-  else{const o=offset();if(o!==null){if(!marks.length)raceOff=o;$('fclock').textContent=fmt(now()+o-race.startMs)}else $('fmsg').textContent='Waiting for clock sync…'}
- }else if(race&&race.phase!=='done'){$('sclock').textContent=$('fclock').textContent='0.00'}
+  if(role==='start')$('sclock').textContent=fmt(race.first!==undefined?race.first:now()-race.startMs);
+  else{const o=offset();if(o!==null){if(!marks.length)raceOff=o;$('fclock').textContent=fmt(marks.length?Math.min(...marks.map(m=>elapsedAt(m.t))):now()+o-race.startMs)}else $('fmsg').textContent='Waiting for clock sync…'}
+ }else if(race&&race.phase==='done'){if(role==='start'&&race.first!==undefined)$('sclock').textContent=fmt(race.first)}else if(race){$('sclock').textContent=$('fclock').textContent='0.00'}
  requestAnimationFrame(tick)}tick();
 
 /* ---------- camera and line scan ---------- */
@@ -170,42 +180,44 @@ const H=320,MAXC=15000,video=$('video'),grab=document.createElement('canvas');gr
 const gx=grab.getContext('2d',{willReadFrequently:true});let stream=null;
 function stopCam(){stream&&stream.getTracks().forEach(t=>t.stop());stream=null;finishCam=false;video.srcObject=null;$('camBtn').hidden=false;announce()}
 $('camBtn').onclick=async()=>{try{
-  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',frameRate:{ideal:60},width:{ideal:1280},height:{ideal:720}}});
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',frameRate:{ideal:60},width:{ideal:640},height:{ideal:480}}});
   video.srcObject=stream;await video.play();finishCam=true;$('camBtn').hidden=true;announce();wake();loop();
   const f=stream.getVideoTracks()[0].getSettings().frameRate;$('cmsg').textContent='Camera on'+(f?' at '+Math.round(f)+' frames per second':'')+'. Keep the phone perfectly still.';
  }catch(e){$('cmsg').textContent='Camera not available. Allow camera permission in phone Settings.'}};
 function loop(){const s=stream;const f=(n,meta)=>{if(s!==stream)return;frame(meta);video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f)};
  video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f)}
-let lastT=-1;
+let lastT=-1,stuck=0;
+let frames=0,peak=0,lastVfc=0;
+setInterval(()=>{if(!stream){$('meter').textContent='Camera meter: off';return}
+ $('meter').textContent='Camera: '+frames*2+' fps · movement '+Math.round(peak*100)+'% (needs '+Math.round($('sens').value*100)+'%)';frames=0;peak=0},500);
+setInterval(()=>{if(stream&&performance.now()-lastVfc>500){video.paused&&video.play().catch(()=>{});frame()}},33);
 function frame(meta){
  if(!video.videoWidth)return;
+ if(meta)lastVfc=performance.now();
  if(!meta){if(video.currentTime===lastT)return;lastT=video.currentTime}
- const t=meta&&meta.captureTime?performance.timeOrigin+meta.captureTime:now();
+ const c=meta&&meta.captureTime?performance.timeOrigin+meta.captureTime:0,t=Math.abs(now()-c)<1000?c:now();
  gx.drawImage(video,video.videoWidth/2-1,0,2,video.videoHeight,0,0,1,H);
  const d=gx.getImageData(0,0,1,H).data;
  if(!bg||bg.length!==H*3){bg=new Float32Array(H*3);for(let i=0;i<H;i++)for(let k=0;k<3;k++)bg[i*3+k]=d[i*4+k]}
- let n=0;for(let i=0;i<H;i++){let diff=0;for(let k=0;k<3;k++)diff+=Math.abs(d[i*4+k]-bg[i*3+k]);if(diff>90)n++}
- const hit=n>H*.12;
+ let n=0;for(let i=0;i<H;i++){let diff=0;for(let k=0;k<3;k++)diff+=Math.abs(d[i*4+k]-bg[i*3+k]);if(diff>70)n++}
+ frames++;peak=Math.max(peak,n/H);
+ const hit=n>H*+$('sens').value;
+ stuck=hit?stuck+1:0;if(stuck>150){bg=null;stuck=0}
+ $('video').nextElementSibling.classList.toggle('hit',hit);
+ if(role==='start')startFrame(t,hit);
  for(let i=0;i<H;i++)for(let k=0;k<3;k++)bg[i*3+k]+=(d[i*4+k]-bg[i*3+k])*(hit?.002:.05);
  if(!race||race.phase!=='running'||!recording||raceOff===null)return;
  cols.push({t,d});if(cols.length>MAXC)cols.shift();
- if(elapsedAt(t)<MIN[race.dist])return;
- if(hit){if(!busy){busy=true;addMark(t);autoFinish(t)}quiet=0}else if(busy&&++quiet>4)busy=false;
-}
-function autoFinish(t){
- if(finishDetected||!race||race.phase!=='running')return;
- finishDetected=true;recording=false;
- $('mark').disabled=$('end').disabled=true;
- $('photo').hidden=false;
- writeRace({...race,phase:'done',finishAt:t});
- $('fmsg').textContent='Finish detected! Timer stopped automatically. Check the photo-finish frame.';
- list();draw();
+ const lock=$('test').checked?2000:MIN[race.dist];
+ if(elapsedAt(t)<lock){if(hit)$('fmsg').textContent='Movement ignored in the first '+lock/1000+' s';return}
+ if(hit){if(!busy){busy=true;addMark(t)}quiet=0}else if(busy&&++quiet>4)busy=false;
 }
 function addMark(t){const names=(race.names||'').split(',').map(s=>s.trim()).filter(Boolean);
  marks.push({t,name:names[marks.length]||'Runner '+(marks.length+1)});sel=marks.length-1;
- $('photo').hidden=false;list();setTimeout(draw,700);draw()}
+ $('photo').hidden=false;list();setTimeout(draw,700);draw();
+ if(marks.length===1){writeRace({...race,first:Math.round(elapsedAt(t))});$('fmsg').textContent='FINISH! Tap End race when everyone has crossed.';$('fclock').textContent=fmt(elapsedAt(t));$('fclock').classList.add('flash');navigator.vibrate&&navigator.vibrate(200)}}
 $('mark').onclick=()=>{if(race&&raceOff!==null)addMark(now())};
-$('end').onclick=()=>{finishDetected=true;recording=false;$('end').disabled=$('mark').disabled=true;$('photo').hidden=false;writeRace({...race,phase:'done'});list();draw()};
+$('end').onclick=()=>{recording=false;$('end').disabled=$('mark').disabled=true;$('photo').hidden=false;writeRace({...race,phase:'done'});list();draw()};
 
 /* ---------- photo strip ---------- */
 let from=0,shown=0;const W=3;
