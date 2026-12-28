@@ -53,6 +53,7 @@ td button{padding:4px 9px}[hidden]{display:none!important}
 <div class="mute" id="tmsg">Turn the camera on, then press Start.</div>
 <button class="pri big" id="sgo">Start</button>
 <label class="mute"><input type="checkbox" id="stest"> Test mode: a lap can be 3 seconds</label>
+<label class="mute"><input type="checkbox" id="sbtn"> Show manual lap button (optional)</label>
 <div class="row"><button id="slap" disabled>Lap by hand</button><button id="sundo" disabled>Undo last lap</button></div>
 <div class="mute" id="pending"></div><button id="sclear" hidden>Clear waiting crossings</button>
 <div id="runners"></div>
@@ -158,7 +159,7 @@ function writeRace(r){race=r;queue=queue.then(()=>db&&db.doc('race/'+code).set(r
 
 /* ---------- start phone ---------- */
 let dist=100,audio,timer,beep;
-document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{dist=+b.dataset.d;document.querySelectorAll('[data-d]').forEach(x=>x.classList.toggle('sel',x===b))});
+document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{dist=+b.dataset.d;document.querySelectorAll('[data-d]').forEach(x=>x.classList.toggle('sel',x===b));sUI()});
 function tone(at,freq,len){const o=audio.createOscillator(),g=audio.createGain();o.type='square';o.frequency.value=freq;g.gain.value=1;o.connect(g).connect(audio.destination);o.start(at);o.stop(at+len);return o}
 $('go').onclick=()=>{
  audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
@@ -196,16 +197,16 @@ const done=r=>r.times.length>=S.laps;
 const auto=()=>$('snaming').value==='auto';
 const lapList=r=>r.times.map((t,i)=>t-(i?r.times[i-1]:S.start));
 function sUI(){const many=S&&S.runners.length>1,run=S&&S.phase==='running';
- $('sgo').disabled=!!S;$('slap').hidden=$('scount').value>1&&!auto();$('slap').textContent=$('scount').value>1?'Runner missed: add by hand':'Lap by hand';$('snaming').hidden=$('scount').value<2;$('slap').disabled=!run;$('sundo').disabled=!(S&&S.hist.length);
+ $('sgo').disabled=!!S;$('slap').hidden=!$('sbtn').checked||($('scount').value>1&&!auto());$('slap').textContent=$('scount').value>1?'Runner missed: add by hand':sdist===400?'Finish by hand':'Lap by hand';$('snaming').hidden=$('scount').value<2;$('slap').disabled=!run;$('sundo').disabled=!(S&&S.hist.length);
  $('pending').textContent=many&&S.pending.length?'Camera crossings waiting: '+S.pending.map(t=>fmt(t-S.start)).join(', ')+'. Tap the runner.':'';
  $('sclear').hidden=!(many&&S.pending.length);
  const box=$('runners'),tb=$('laps');box.textContent='';tb.textContent='';if(!S)return;
  if(many&&!auto()&&S.phase!=='wait'&&S.phase!=='armed')S.runners.forEach((r,i)=>{const b=el('button',r.name+' · '+(done(r)?'✓ '+fmt(lastOf(r)-S.start):'lap '+r.times.length+'/'+S.laps));b.className='big';b.style.padding='14px';b.disabled=done(r)||!run;b.onclick=()=>tap(i);box.append(b)});
  if(many&&auto()&&S.phase==='done')S.runners.forEach((r,i)=>{const n=el('input');n.value=r.name;n.maxLength=40;n.style.width='100%';n.setAttribute('aria-label','Runner name');n.onchange=()=>{r.name=n.value.trim()||r.name;save(i);sUI()};box.append(n)});
- S.runners.forEach(r=>lapList(r).forEach((l,i)=>{const tr=el('tr');tr.append(el('td',(many?r.name+' · ':'')+'Lap '+(i+1)),el('td',fmt(l)),el('td','Total '+fmt(r.times[i]-S.start)));tb.append(tr)}))}
+ S.runners.forEach(r=>lapList(r).forEach((l,i)=>{const tr=el('tr');tr.append(el('td',(many?r.name+(S.laps>1?' · ':''):'')+(S.laps>1?'Lap '+(i+1):many?'':'Time')),el('td',S.laps>1?fmt(l):''),el('td',(S.laps>1?'Total ':'')+fmt(r.times[i]-S.start)));tb.append(tr)}))}
 function soloReset(){clearTimeout(stimer);S=null;firstHit=null;$('tclock').textContent='0.00';$('lclock').textContent='';$('tmsg').textContent='Turn the camera on, then press Start.';sUI()}
 $('scount').onchange=()=>{soloReset();$('sname').placeholder=$('scount').value>1?'Runner names, comma separated':'Runner name'};
-function soloRun(start){S.phase='running';S.start=start;S.busy=true;S.quiet=0;$('tmsg').textContent=S.runners.length>1?(auto()?'Running. Names are given in crossing order.':'Running. Tap a name when that runner crosses.'):'Running: lap 1 of '+S.laps;sUI()}
+function soloRun(start){S.phase='running';S.start=start;S.busy=true;S.quiet=0;$('tmsg').textContent=S.runners.length>1?(auto()?'Running. Names are given in crossing order.':'Running. Tap a name when that runner crosses.'):S.laps>1?'Running: lap 1 of '+S.laps:'Running '+S.dist+' m';sUI()}
 $('sgo').onclick=()=>{if(!stream){$('tmsg').textContent='Turn the camera on first.';return}
  audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
  const names=$('sname').value.split(',').map(x=>x.trim().slice(0,40));
@@ -247,7 +248,8 @@ $('sclear').onclick=()=>{if(S){S.pending=[];sUI()}};
 $('sundo').onclick=()=>{if(!S||!S.hist.length)return;const i=S.hist.pop(),r=S.runners[i];
  if(done(r))db&&db.doc(docId(i)).delete().catch(()=>{});r.times.pop();S.phase='running';$('tmsg').textContent='Removed last lap of '+r.name+'.';sUI()};
 $('sreset').onclick=soloReset;
-(function sTick(){if(S&&S.phase==='running'){const n=now();$('tclock').textContent=fmt(n-S.start);$('lclock').textContent=S.runners.length===1?'This lap '+fmt(n-lastOf(S.runners[0])):'Race time'}
+$('sbtn').onchange=sUI;sUI();
+(function sTick(){if(S&&S.phase==='running'){const n=now();$('tclock').textContent=fmt(n-S.start);$('lclock').textContent=S.runners.length===1&&S.laps>1?'This lap '+fmt(n-lastOf(S.runners[0])):'Race time'}
  else if(S&&S.phase==='done'){$('tclock').textContent=fmt(Math.max(...S.runners.map(lastOf))-S.start);$('lclock').textContent='Total time'}
  requestAnimationFrame(sTick)})();
 
