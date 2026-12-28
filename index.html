@@ -19,7 +19,7 @@ button{cursor:pointer;font-weight:600}button:disabled{opacity:.4}
 .sel{outline:3px solid var(--acc)}
 .clock{font:700 56px/1.1 ui-monospace,monospace;text-align:center;font-variant-numeric:tabular-nums}
 .mute{color:var(--mute);font-size:14px}.ok{color:var(--ok)}
-.cam{position:relative}video{width:100%;display:block;border-radius:10px;background:#000;min-height:120px}
+.cam{position:relative}#zbox{position:absolute;left:0;right:0;border:2px solid #ffd60a;box-sizing:border-box;pointer-events:none}input[type=range]{padding:0;width:100%}video{width:100%;display:block;border-radius:10px;background:#000;min-height:120px}
 .cam i.hit{background:#22ff55;width:4px}.flash{background:var(--ok)!important;color:#fff}.cam i{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#ff2d2d}
 .scroll{overflow-x:auto;margin-top:8px;border:1px solid var(--line);border-radius:8px}
 #strip{display:block;height:260px;cursor:crosshair}
@@ -77,7 +77,8 @@ td button{padding:4px 9px}[hidden]{display:none!important}
 <div id="finish" hidden>
 <div class="card">
 <div id="camslot"><div id="camwrap">
-<div class="cam"><video id="video" playsinline muted></video><i></i></div>
+<div class="cam"><video id="video" playsinline muted></video><i></i><b id="zbox"></b></div>
+<div class="mute">Zone box: only movement inside the yellow box counts.<br>Top edge<input type="range" id="ztop" min="0" max="90" value="0">Bottom edge<input type="range" id="zbot" min="10" max="100" value="100"></div>
 <button class="pri big" id="camBtn">Turn camera on</button>
 <p class="mute" id="cmsg">Fix the phone on a tripod, side-on to the track, with the red line exactly on the finish line. Do not move it during the race.</p>
 <div id="meter" class="mute">Camera meter: off</div>
@@ -98,6 +99,9 @@ td button{padding:4px 9px}[hidden]{display:none!important}
 <button class="pri big" id="save">Save results</button>
 </div></div>
 
+<div class="card"><details><summary><b>🏟️ Lane guide (400 m track)</b></summary>
+<div class="row"><select id="ldist" aria-label="Race distance"><option>100</option><option selected>200</option><option>400</option><option>800</option><option>1600</option></select></div>
+<p class="mute" id="lnote"></p><table id="lanes"></table></details></div>
 <div class="card"><h2>Results</h2><div id="best" class="mute"></div><table id="results"><tr><td class="mute">No results yet.</td></tr></table></div>
 <button id="back" hidden>Change phone role</button>
 </main>
@@ -279,6 +283,9 @@ $('camBtn').onclick=async()=>{try{
  }catch(e){$('cmsg').textContent='Camera not available. Allow camera permission in phone Settings.'}};
 function loop(){const s=stream;const f=(n,meta)=>{if(s!==stream)return;frame(meta);video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f)};
  video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f)}
+/* zone box, remembered on this phone */
+function zone(e){let a=+$('ztop').value,b=+$('zbot').value;if(b-a<10){if(e&&e.target.id==='zbot')a=b-10;else b=a+10;$('ztop').value=a;$('zbot').value=b}
+ $('zbox').style.top=a+'%';$('zbox').style.height=(b-a)+'%';sideBg=[];bg=null;try{localStorage.setItem('zone',a+','+b)}catch(_){}}
 let lastT=-1,stuck=0,settle=0,shaken=0,sideBg=[],firstHit=null;
 let frames=0,peak=0,lastVfc=0;
 setInterval(()=>{if(!stream){$('meter').textContent='Camera meter: off';return}
@@ -294,14 +301,15 @@ function frame(meta){
  const all=gx.getImageData(0,0,3,H).data,d=new Uint8ClampedArray(H*4),sides=[new Uint8ClampedArray(H*4),new Uint8ClampedArray(H*4)];
  for(let y=0;y<H;y++){sides[0].set(all.subarray(y*12,y*12+4),y*4);d.set(all.subarray(y*12+4,y*12+8),y*4);sides[1].set(all.subarray(y*12+8,y*12+12),y*4)}
  if(!bg||bg.length!==H*3){bg=new Float32Array(H*3);for(let i=0;i<H;i++)for(let k=0;k<3;k++)bg[i*3+k]=d[i*4+k]}
- const changed=sides.map((c,j)=>{if(!sideBg[j]){sideBg[j]=Float32Array.from(c)}let m=0;for(let i=0;i<H*4;i+=4){let diff=0;for(let k=0;k<3;k++){diff+=Math.abs(c[i+k]-sideBg[j][i+k]);sideBg[j][i+k]+=(c[i+k]-sideBg[j][i+k])*(settle?.3:.05)}if(diff>70)m++}return m>H*.04});
+ const z0=Math.round(H*$('ztop').value/100),z1=Math.round(H*$('zbot').value/100),zh=z1-z0;
+ const changed=sides.map((c,j)=>{if(!sideBg[j]){sideBg[j]=Float32Array.from(c)}let m=0;for(let i=z0*4;i<z1*4;i+=4){let diff=0;for(let k=0;k<3;k++){diff+=Math.abs(c[i+k]-sideBg[j][i+k]);sideBg[j][i+k]+=(c[i+k]-sideBg[j][i+k])*(settle?.3:.05)}if(diff>70)m++}return m>zh*.04});
  /* a runner is one tall solid shape; small shakes only change thin separate edges */
- let run=0,best=0,gap=0;for(let i=0;i<H;i++){let diff=0;for(let k=0;k<3;k++)diff+=Math.abs(d[i*4+k]-bg[i*3+k]);if(diff>70){run+=1+(run?gap:0);gap=0;best=Math.max(best,run)}else if(++gap>4)run=0}
+ let run=0,best=0,gap=0;for(let i=z0;i<z1;i++){let diff=0;for(let k=0;k<3;k++)diff+=Math.abs(d[i*4+k]-bg[i*3+k]);if(diff>70){run+=1+(run?gap:0);gap=0;best=Math.max(best,run)}else if(++gap>4)run=0}
  /* both edges changing together means the phone itself moved (not applied once runners are finishing) */
  const shake=changed[0]&&changed[1]&&!(role==='finish'&&marks.length);
  if(shake)settle=12;else if(settle)settle--;
- frames++;peak=Math.max(peak,best/H);
- const hit=!settle&&best>H*+$('sens').value;
+ frames++;peak=Math.max(peak,best/zh);
+ const hit=!settle&&best>zh*+$('sens').value;
  $('video').nextElementSibling.classList.toggle('hit',hit);
  if(shake)shaken=performance.now();
  if(role==='start')startFrame(t,hit);
@@ -357,5 +365,12 @@ function showResults(q){const tb=$('results');tb.textContent='';const pb={};
  if(q.empty)tb.append(el('tr','No results yet.'));
  $('best').textContent=Object.keys(pb).map(k=>'Best '+k+' m: '+fmt(pb[k].ms)+' ('+pb[k].name+')').join(' · ')}
 
+/* standard track: 36.5 m bend radius, 1.22 m lanes; lane 1 is measured 0.30 m out, others 0.20 m */
+function laneGuide(){const d=+$('ldist').value,bends={200:1,400:2,800:1}[d]||0,tb=$('lanes');tb.textContent='';
+ $('lnote').textContent=d===100?'Straight race: all lanes start on the same line and finish on the same line.':d===1600?'No lanes: everyone starts on one curved line and finishes at the common finish line.':'Finish line is the same for all. Mark each start this far ahead of the lane 1 start, measured along the lane.'+(d===800?' Lanes are kept for the first bend only (values are approximate).':'')+' With several lanes, use the beep start: one camera cannot watch staggered starts.';
+ if(bends)for(let k=1;k<=8;k++){const off=k===1?0:Math.PI*bends*(1.22*(k-1)-.1),tr=el('tr');tr.append(el('td','Lane '+k),el('td','+'+off.toFixed(2)+' m'));tb.append(tr)}}
+$('ldist').onchange=laneGuide;laneGuide();
+try{const z=(localStorage.getItem('zone')||'').split(',');if(z.length===2){$('ztop').value=z[0];$('zbot').value=z[1]}}catch(_){}
+$('ztop').oninput=$('zbot').oninput=zone;zone();
 const h=location.hash.slice(1).split('-');if(h[0]==='start'||h[0]==='finish'||h[0]==='solo'){code=h[1]||'';setRole(h[0])}
 </script></body></html>
